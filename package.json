@@ -1,6 +1,6 @@
 {
   "name": "stellanow-sdk",
-  "version": "0.1.5-rc1",
+  "version": "0.1.5-rc2",
   "author": "Stella Technologies (UK) Limited",
   "license": "MIT",
   "main": "dist/index.js",
@@ -31,23 +31,23 @@
   },
   "homepage": "https://github.com/stella-systems/stellanow-sdk-typescript#readme",
   "devDependencies": {
-    "@eslint/js": "^9.38.0",
-    "@typescript-eslint/parser": "^8.46.2",
-    "eslint": "^9.38.0",
-    "eslint-config-prettier": "^10.1.1",
+    "@eslint/js": "^9.39.5",
+    "@typescript-eslint/parser": "^8.75.0",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-import": "^2.31.0",
-    "eslint-plugin-prettier": "^5.5.4",
-    "globals": "^16.4.0",
-    "prettier": "^3.5.3",
-    "tsup": "^8.4.0",
+    "eslint-plugin-prettier": "^5.5.7",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.46.2",
-    "vitest": "^4.0.5"
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "async-mutex": "^0.5.0",
-    "mqtt": "^5.14.1",
-    "nanoid": "^5.1.6",
-    "openid-client": "^6.8.1"
+    "mqtt": "^5.17.0",
+    "nanoid": "^5.1.16",
+    "openid-client": "^6.9.1"
   }
 }

@@ -58,6 +58,14 @@ interface ExtendedMqttClient extends MqttClient {
  * which is then used for MQTT connections.
  */
 class OidcMqttAuthStrategy implements IMqttAuthStrategy {
+    /**
+     * Timeout (seconds) for every HTTP request to the OIDC provider. openid-client applies a default only
+     * to discovery; token requests (password / refresh grants) have none, so a provider that accepts the
+     * connection but never answers (network black-hole, overloaded Keycloak) would block a reconnection
+     * attempt indefinitely.
+     */
+    private static readonly HttpTimeoutSeconds = 15;
+
     private logger: ILogger;
     private projectInfo: StellaNowProjectInfo;
     private credentials: StellaNowCredentials;
@@ -162,7 +170,10 @@ class OidcMqttAuthStrategy implements IMqttAuthStrategy {
         try {
             this.configInstance = await discovery(
                 new URL(this.discoveryDocumentUrl),
-                this.credentials.oidcClient
+                this.credentials.oidcClient,
+                undefined,
+                undefined,
+                { timeout: OidcMqttAuthStrategy.HttpTimeoutSeconds } // also applied to all later token requests
             );
             return this.configInstance;
         } catch (err: unknown) {
