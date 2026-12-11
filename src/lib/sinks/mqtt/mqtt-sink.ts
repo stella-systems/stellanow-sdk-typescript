@@ -63,6 +63,7 @@ class StellaNowMqttSink implements IStellaNowSink {
     private readonly maxReconnectAttempts: number | null; // null = infinite retries
     private static readonly BaseReconnectDelayMs = 2500; // 2.5 seconds
     private static readonly MaxReconnectDelayMs = 30000; // 30 seconds
+    private static readonly ConnectSafetyMarginMs = 5000; // added on top of mqtt.js connectTimeout
 
     private readonly performanceMonitor: PerformanceMonitor | null = null;
 
@@ -159,8 +160,15 @@ class StellaNowMqttSink implements IStellaNowSink {
 
         this.mqttClient.on('close', () => {
             this.logger.info('MQTT connection closed');
+            // A broker DISCONNECT packet has already been reported by the 'disconnect' handler (state is
+            // DISCONNECTED by now). Here we report connections that were established and then dropped
+            // without one: socket reset, keepalive timeout, proxy closing the connection, local end().
+            const wasConnected = this.connectionState.isConnected;
             this.connectionState.forceState(ConnectionState.DISCONNECTED);
             this.isConnecting = false;
+            if (wasConnected) {
+                this.OnDisconnected.trigger();
+            }
         });
 
         this.mqttClient.on('offline', () => {
@@ -348,21 +356,54 @@ class StellaNowMqttSink implements IStellaNowSink {
                 return;
             }
 
-            const onConnect = (): void => {
+            let settled = false;
+
+            const cleanup = (): void => {
+                clearTimeout(safetyTimer);
                 client.off('connect', onConnect);
                 client.off('error', onError);
+                client.off('close', onClose);
+            };
+
+            const fail = (err: Error): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                this.connectionState.forceState(ConnectionState.DISCONNECTED);
+                reject(err);
+            };
+
+            const onConnect = (): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
                 resolve();
             };
 
             const onError = (err: Error): void => {
-                client.off('connect', onConnect);
-                client.off('error', onError);
-                this.connectionState.forceState(ConnectionState.DISCONNECTED);
-                reject(new MqttConnectionException(err.message));
+                fail(new MqttConnectionException(err.message, this.envConfig.brokerUrl));
             };
+
+            // mqtt.js emits only 'close' (no 'error') when the transport is closed before CONNACK without an
+            // error code, e.g. a WebSocket upgrade answered with HTTP 502/503 or a broker that drops the TCP
+            // connection. 'close' also cancels mqtt.js' own connack timeout, so without this listener the
+            // promise would never settle and the connection monitor would stop reconnecting for good.
+            const onClose = (): void => {
+                fail(new MqttConnectionException('Connection closed before CONNACK was received', this.envConfig.brokerUrl));
+            };
+
+            // Last-resort guard: mqtt.js should always end an attempt with 'connect', 'error' or 'close'
+            // (its connectTimeout emits 'error'). If it ever doesn't, tear the attempt down so the
+            // connection monitor can retry instead of waiting forever.
+            const timeoutMs = (client.options.connectTimeout ?? 30_000) + StellaNowMqttSink.ConnectSafetyMarginMs;
+            const safetyTimer = setTimeout(() => {
+                fail(new MqttConnectionException(`No CONNACK received within ${timeoutMs} ms`, this.envConfig.brokerUrl));
+                client.stream?.destroy();
+            }, timeoutMs);
 
             client.on('connect', onConnect);
             client.on('error', onError);
+            client.on('close', onClose);
             client.connect();
         });
     }
