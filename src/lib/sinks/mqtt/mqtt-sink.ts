@@ -64,6 +64,7 @@ class StellaNowMqttSink implements IStellaNowSink {
     private static readonly BaseReconnectDelayMs = 2500; // 2.5 seconds
     private static readonly MaxReconnectDelayMs = 30000; // 30 seconds
     private static readonly ConnectSafetyMarginMs = 5000; // added on top of mqtt.js connectTimeout
+    private static readonly KeepaliveSeconds = 20; // dead connection detected after ~30 s
 
     private readonly performanceMonitor: PerformanceMonitor | null = null;
 
@@ -199,6 +200,9 @@ class StellaNowMqttSink implements IStellaNowSink {
                     protocolVersion: 5,
                     manualConnect: true,
                     reconnectPeriod: 0, // Disable auto-reconnect, we handle reconnection manually
+                    // mqtt.js pings after keepalive and declares the connection dead 1.5 x keepalive after the
+                    // last activity. The default (60 s) left a silently dropped connection undetected for 90 s.
+                    keepalive: StellaNowMqttSink.KeepaliveSeconds,
                 });
                 this.setupEventHandlers();
             }

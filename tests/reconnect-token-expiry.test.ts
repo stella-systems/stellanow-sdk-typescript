@@ -26,131 +26,29 @@ vi.mock('openid-client', async (importOriginal) => {
     };
 });
 
-import { FakeKeycloak } from './helpers/fake-keycloak.ts';
-import { FakeMqttBroker } from './helpers/fake-mqtt-broker.ts';
-import type { Transport } from './helpers/fake-mqtt-broker.ts';
-import {
-    Credentials,
-    EntityType,
-    EnvConfig,
-    FifoQueue,
-    ProjectInfo,
-    StellaNowMessageBase,
-    StellaNowSDK,
-} from '../src/index.ts';
-import type { ILogger } from '../src/index.ts';
+import { createHarness, sleep } from './helpers/sdk-harness.ts';
+import type { Harness, HarnessOptions } from './helpers/sdk-harness.ts';
+import { EntityType, StellaNowMessageBase } from '../src/index.ts';
 
-const ORG_ID = '2b6c3a8e-1f4d-4c55-9a3e-6f0b1d2c3e4f';
-const PROJECT_ID = '7d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6';
-const OIDC_CLIENT = 'event-ingestor';
-const API_KEY = 'api-key';
-const API_SECRET = 'api-secret';
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-class CapturingLogger implements ILogger {
-    public readonly lines: string[] = [];
-    private readonly t0 = Date.now();
-
-    public debug(): void {}
-    public info(message: string, ...meta: unknown[]): void { this.push('INFO ', message, meta); }
-    public warn(message: string, ...meta: unknown[]): void { this.push('WARN ', message, meta); }
-    public error(message: string, ...meta: unknown[]): void { this.push('ERROR', message, meta); }
-
-    public count(substr: string): number {
-        return this.lines.filter((l) => l.includes(substr)).length;
-    }
-
-    public dump(): string {
-        return this.lines.join('\n');
-    }
-
-    private push(level: string, message: string, meta: unknown[]): void {
-        const t = ((Date.now() - this.t0) / 1000).toFixed(2).padStart(6);
-        const line = `+${t}s ${level} ${message}${meta.length ? ' ' + meta.map(String).join(' ') : ''}`;
-        this.lines.push(line);
-        if (process.env.SDK_TEST_VERBOSE) console.log(line);
-    }
-}
-
-interface Ctx {
-    kc: FakeKeycloak;
-    broker: FakeMqttBroker;
-    sdk: StellaNowSDK;
-    logger: CapturingLogger;
-    events: { connected: number; disconnected: number; errors: string[] };
+interface Ctx extends Harness {
     send: (n: number) => void;
-    waitFor: (cond: () => boolean, timeoutMs: number, what: string) => Promise<number>;
 }
 
 let active: Ctx | null = null;
 
-interface SetupOptions {
-    transport?: Transport;
-    /** Start the SDK while Keycloak is unreachable (don't wait for the initial connection). */
-    keycloakDown?: boolean;
-}
-
-async function setup(opts: SetupOptions = {}): Promise<Ctx> {
-    delete process.env.RECONNECT_LIMIT;
-
-    const kc = new FakeKeycloak({
-        realm: ORG_ID,
-        clientId: OIDC_CLIENT,
-        username: API_KEY,
-        password: API_SECRET,
-        accessTokenTtlMs: 5 * 60_000,
-        refreshTokenTtlMs: 30 * 60_000,
-    });
-    await kc.start(); // allocates the port; stop() keeps it for a later start()
-    if (opts.keycloakDown) await kc.stop();
-
-    const broker = new FakeMqttBroker((token) => kc.isAccessTokenActive(token), opts.transport ?? 'tcp');
-    await broker.start();
-
-    const logger = new CapturingLogger();
-    const sdk = await StellaNowSDK.createWithMqttAndOidc(
-        logger,
-        EnvConfig.createCustomEnv(kc.baseUrl, broker.url),
-        new FifoQueue(),
-        ProjectInfo.create(ORG_ID, PROJECT_ID),
-        Credentials.create(API_KEY, API_SECRET, '', OIDC_CLIENT)
-    );
-
-    const events = { connected: 0, disconnected: 0, errors: [] as string[] };
-    sdk.OnConnected.subscribe(() => { events.connected++; });
-    sdk.OnDisconnected.subscribe(() => { events.disconnected++; });
-    sdk.OnError.subscribe((m) => { events.errors.push(m); });
-
+async function setup(opts: HarnessOptions = {}): Promise<Ctx> {
+    const h = await createHarness(opts);
     const ctx: Ctx = {
-        kc, broker, sdk, logger, events,
+        ...h,
         send: (n) => {
             for (let i = 0; i < n; i++) {
-                const before = sdk.messagesInQueueCount();
-                sdk.sendMessage(new StellaNowMessageBase('user_login', [new EntityType('patron', 'p-1')]));
-                expect(sdk.messagesInQueueCount()).toBe(before + 1);
+                const before = h.sdk.messagesInQueueCount();
+                h.sdk.sendMessage(new StellaNowMessageBase('user_login', [new EntityType('patron', 'p-1')]));
+                expect(h.sdk.messagesInQueueCount()).toBe(before + 1);
             }
-        },
-        waitFor: async (cond, timeoutMs, what) => {
-            const start = Date.now();
-            while (!cond()) {
-                if (Date.now() - start > timeoutMs) {
-                    throw new Error(
-                        `Timed out after ${timeoutMs} ms waiting for: ${what}\n` +
-                        `broker=${JSON.stringify(broker.stats)} kc=${JSON.stringify(kc.stats)} ` +
-                        `events=${JSON.stringify(events)}\n--- SDK log ---\n${logger.dump()}`
-                    );
-                }
-                await sleep(50);
-            }
-            return Date.now() - start;
         },
     };
     active = ctx;
-
-    await sdk.start();
-    if (opts.keycloakDown) return ctx;
-    await ctx.waitFor(() => broker.authenticatedClients === 1 && events.connected === 1, 10_000, 'initial connection');
     return ctx;
 }
 
@@ -158,13 +56,7 @@ afterEach(async () => {
     const ctx = active;
     active = null;
     if (!ctx) return;
-    // stop() waits for the connection monitor; a stuck monitor must fail the test, not hang the suite.
-    const stopped = await Promise.race([
-        ctx.sdk.stop().then(() => true, () => true),
-        sleep(8_000).then(() => false),
-    ]);
-    await ctx.broker.stop();
-    await ctx.kc.stop();
+    const stopped = await ctx.shutdown();
     expect(stopped, `sdk.stop() did not finish within 8 s\n--- SDK log ---\n${ctx.logger.dump()}`).toBe(true);
 });
 
@@ -305,4 +197,34 @@ describe('SDK reconnection when the OIDC token suddenly becomes invalid', () => 
         await waitFor(() => broker.stats.upgradesRejected === 1, 10_000, 'first reconnect attempt gets 502');
         await waitFor(() => broker.authenticatedClients === 1 && events.connected === 2, 15_000, 'SDK retries and reconnects');
     }, 40_000);
+
+    // Regression: with mqtt.js' default keepalive (60 s) a silently dropped connection went unnoticed for 90 s.
+    test('[ws] connection silently dropped (black-hole) -> keepalive detects it within ~30 s, SDK reconnects', async () => {
+        const { brokerProxy, events, waitFor } = await setup({ transport: 'ws', viaProxy: true });
+        if (!brokerProxy) throw new Error('proxy expected');
+
+        await brokerProxy.setMode('blackhole');
+        const detectedMs = await waitFor(() => events.disconnected === 1, 45_000, 'SDK notices the dead connection');
+        expect(detectedMs).toBeLessThanOrEqual(32_000);
+
+        await brokerProxy.setMode('up');
+        await waitFor(() => events.connected === 2, 20_000, 'SDK reconnects');
+    }, 90_000);
+
+    // Regression: openid-client has no default timeout for token requests, so a Keycloak that accepts the
+    // connection but never answers blocked the reconnection attempt indefinitely.
+    test('Keycloak accepts connections but never answers -> token requests time out, SDK keeps retrying', async () => {
+        const { broker, kcProxy, events, logger, waitFor } = await setup({ viaProxy: true });
+        if (!kcProxy) throw new Error('proxy expected');
+
+        await kcProxy.setMode('blackhole');
+        broker.kickAll('disconnect-packet');
+
+        // refresh (15 s timeout) -> password login (15 s timeout) -> attempt fails -> backoff -> next attempt
+        await waitFor(() => logger.count('Connection attempt 1 failed') === 1, 45_000, 'first attempt fails on timeout');
+        expect(logger.count('Token refresh error')).toBe(1);
+
+        await kcProxy.setMode('up');
+        await waitFor(() => broker.authenticatedClients === 1 && events.connected === 2, 45_000, 'SDK reconnects');
+    }, 120_000);
 });

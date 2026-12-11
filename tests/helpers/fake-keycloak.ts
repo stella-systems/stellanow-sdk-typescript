@@ -134,7 +134,8 @@ export class FakeKeycloak {
 
     private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
         const realmPath = `/auth/realms/${this.opts.realm}`;
-        const issuer = `${this.baseUrl}${realmPath}`;
+        // Derive URLs from the Host header so the issuer matches when reached through a proxy.
+        const issuer = `${req.headers.host ? `http://${req.headers.host}` : this.baseUrl}${realmPath}`;
         const url = new URL(req.url ?? '/', this.baseUrl);
 
         const json = (status: number, body: object): void => {

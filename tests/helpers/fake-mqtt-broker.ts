@@ -59,6 +59,10 @@ export class FakeMqttBroker {
     };
     /** messageIds of all PUBLISH packets received (in order, duplicates kept). */
     public readonly receivedMessageIds: string[] = [];
+    /** Time (Date.now()) each messageId was first received. */
+    public readonly firstReceivedAt = new Map<string, number>();
+    /** Timestamped connection events, for measuring outages. */
+    public readonly timeline: Array<{ type: 'accepted' | 'kicked'; at: number }> = [];
     /** Behaviours consumed by upcoming CONNECT attempts; when empty, 'auth' is used. */
     public readonly connectBehaviors: ConnectBehavior[] = [];
     /** Behaviours consumed by upcoming WebSocket upgrades; when empty, 'accept' is used. */
@@ -137,6 +141,7 @@ export class FakeMqttBroker {
 
     private kick(c: Conn, mode: KickMode, reasonCode: number): void {
         this.stats.kicked++;
+        this.timeline.push({ type: 'kicked', at: Date.now() });
         c.authenticated = false;
         if (mode === 'disconnect-packet') {
             this.send(c, { cmd: 'disconnect', reasonCode });
@@ -194,6 +199,7 @@ export class FakeMqttBroker {
                 }
 
                 this.stats.accepted++;
+                this.timeline.push({ type: 'accepted', at: Date.now() });
                 c.authenticated = true;
                 this.send(c, { cmd: 'connack', sessionPresent: false, reasonCode: 0 });
                 return;
@@ -202,7 +208,9 @@ export class FakeMqttBroker {
                 if (!c.authenticated) return;
                 try {
                     const body = JSON.parse(packet.payload.toString()) as { value?: { metadata?: { messageId?: string } } };
-                    this.receivedMessageIds.push(body.value?.metadata?.messageId ?? '<unknown>');
+                    const id = body.value?.metadata?.messageId ?? '<unknown>';
+                    this.receivedMessageIds.push(id);
+                    if (!this.firstReceivedAt.has(id)) this.firstReceivedAt.set(id, Date.now());
                 } catch {
                     this.receivedMessageIds.push('<unparseable>');
                 }
